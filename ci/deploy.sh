@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export KUBECONFIG="$1"
+NS="$2"
+URL="$3"
+
+case "$NS" in
+  phoenix-staging|phoenix-prod) ;;
+  *) echo "Namespace non autorisé: $NS" >&2; exit 2 ;;
+esac
+
+k() { kubectl -n "$NS" "$@"; }
+
+# Sauvegarde des images actuelles avant déploiement
+old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}')
+old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+API="$CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA"
+WEB="$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHA"
+
+rollback() {
+  echo 'Echec de release : restauration des images precedentes'
+  k set image deploy/api api="$old_api" || return 1
+  k set image deploy/web web="$old_web" || return 1
+  k rollout status deploy/api --timeout=120s || return 1
+  k rollout status deploy/web --timeout=120s || return 1
+  bash ci/smoke.sh "$URL" || return 1
+}
+
+release() {
+  k set image deploy/api api="$API" &&
+  k set image deploy/web web="$WEB" &&
+  k rollout status deploy/api --timeout=120s &&
+  k rollout status deploy/web --timeout=120s &&
+  bash ci/smoke.sh "$URL" "$CI_COMMIT_SHA"
+}
+
+if ! release; then
+  if ! rollback; then
+    echo 'ROLLBACK EN ECHEC : intervention manuelle requise' >&2
+    exit 2
+  fi
+  echo 'Rollback OK ; release refusee'
+  exit 1
+fi
+
+echo 'Release validee'
