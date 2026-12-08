@@ -7,17 +7,23 @@ URL="$3"
 
 case "$NS" in
   phoenix-staging|phoenix-prod) ;;
-  *) echo "Namespace non autorisé: $NS" >&2; exit 2 ;;
+  *) echo "Namespace invalide: $NS" >&2; exit 2 ;;
 esac
 
 k() { kubectl -n "$NS" "$@"; }
 
-# Sauvegarde des images actuelles avant déploiement
-old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}')
-old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')
+# 1. Capture des anciennes images par nom de conteneur avant mutation
+old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')
+old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[?(@.name=="web")].image}')
 
-API="$CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA"
-WEB="$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHA"
+if [ -z "$old_api" ] || [ -z "$old_web" ]; then
+  echo "Impossible de recuperer les images actuelles de api ou web" >&2
+  exit 2
+fi
+
+# 2. Nouvelles images publiees sur GitHub Container Registry (ghcr.io)
+API="$IMAGE_PREFIX/api:$IMAGE_SHA"
+WEB="$IMAGE_PREFIX/web:$IMAGE_SHA"
 
 rollback() {
   echo 'Echec de release : restauration des images precedentes'
@@ -33,7 +39,7 @@ release() {
   k set image deploy/web web="$WEB" &&
   k rollout status deploy/api --timeout=120s &&
   k rollout status deploy/web --timeout=120s &&
-  bash ci/smoke.sh "$URL" "$CI_COMMIT_SHA"
+  bash ci/smoke.sh "$URL" "$IMAGE_SHA"
 }
 
 if ! release; then

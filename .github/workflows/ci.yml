@@ -1,0 +1,101 @@
+name: Phoenix CI/CD
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bootstrap_only:
+        description: "Publier les images sans déployer (true/false)"
+        type: boolean
+        default: false
+
+concurrency:
+  group: phoenix-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_PREFIX: ghcr.io/nekosan22/projet-phoenix
+  STAGING_URL: http://staging.phoenix.lab
+  PROD_URL: http://app.phoenix.lab
+
+jobs:
+  test:
+    runs-on: [self-hosted, phoenix]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Tests unitaires backend
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install -r backend/requirements.txt
+          cd backend && ../.venv/bin/python -m pytest -q
+      - name: Détection de secrets (Gitleaks)
+        if: always()
+        run: gitleaks git . --redact --report-format json --report-path gitleaks.json
+      - name: Archiver rapport Gitleaks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gitleaks-report
+          path: gitleaks.json
+          retention-days: 3
+
+  publish:
+    needs: test
+    runs-on: [self-hosted, phoenix]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, Scan Trivy & Push vers GHCR
+        env:
+          REGISTRY_USER: ${{ github.actor }}
+          REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_SHA: ${{ github.sha }}
+        run: bash ci/build-scan-publish.sh
+      - name: Archiver rapports Trivy
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-reports
+          path: reports/
+          retention-days: 3
+
+  staging:
+    needs: publish
+    if: ${{ inputs.bootstrap_only != true }}
+    runs-on: [self-hosted, phoenix]
+    environment: staging
+    steps:
+      - uses: actions/checkout@v4
+      - name: Déploiement en recette (staging)
+        env:
+          KUBE_CONFIG_DATA: ${{ secrets.KUBE_STAGING }}
+          IMAGE_SHA: ${{ github.sha }}
+        run: |
+          KUBE_FILE=$(mktemp)
+          trap 'rm -f "$KUBE_FILE"' EXIT
+          printf '%s' "$KUBE_CONFIG_DATA" > "$KUBE_FILE"
+          bash ci/deploy.sh "$KUBE_FILE" phoenix-staging "$STAGING_URL"
+
+  production:
+    needs: staging
+    if: ${{ inputs.bootstrap_only != true }}
+    runs-on: [self-hosted, phoenix]
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+      - name: Vérification recette + Déploiement production
+        env:
+          KUBE_CONFIG_DATA: ${{ secrets.KUBE_PROD }}
+          IMAGE_SHA: ${{ github.sha }}
+        run: |
+          bash ci/smoke.sh "$STAGING_URL" "$IMAGE_SHA"
+          KUBE_FILE=$(mktemp)
+          trap 'rm -f "$KUBE_FILE"' EXIT
+          printf '%s' "$KUBE_CONFIG_DATA" > "$KUBE_FILE"
+          bash ci/deploy.sh "$KUBE_FILE" phoenix-prod "$PROD_URL"
