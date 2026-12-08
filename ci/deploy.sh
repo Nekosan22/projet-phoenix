@@ -7,14 +7,18 @@ URL="$3"
 
 case "$NS" in
   phoenix-staging|phoenix-prod) ;;
-  *) echo "Namespace non autorisé: $NS" >&2; exit 2 ;;
+  *) echo "Namespace invalide: $NS" >&2; exit 2 ;;
 esac
 
 k() { kubectl -n "$NS" "$@"; }
 
-# Sauvegarde des images actuelles avant déploiement
-old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[0].image}')
-old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[0].image}')
+old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')
+old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[?(@.name=="web")].image}')
+
+if [ -z "$old_api" ] || [ -z "$old_web" ]; then
+  echo "Impossible de recuperer les images actuelles de api ou web" >&2
+  exit 2
+fi
 
 API="$CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA"
 WEB="$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHA"

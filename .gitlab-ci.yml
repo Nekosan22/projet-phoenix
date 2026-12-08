@@ -21,6 +21,8 @@ test:
     - cd backend && ../.venv/bin/python -m pytest -q
     - cd ..
     - gitleaks git . --redact --report-format json --report-path gitleaks.json
+  after_script:
+    - rm -rf .venv
   artifacts:
     when: always
     paths: [gitleaks.json]
