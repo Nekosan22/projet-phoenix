@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+# Zone {{ dns_domain }} - source : infra/vars/dns.yml
+
+# Ecoute uniquement sur le LAN et localhost (pas sur les bridges Docker)
+listen-address=127.0.0.1,{{ dns_server_ip }}
+bind-interfaces
+
+# Pas de lecture de /etc/resolv.conf (qui pointe vers nous-memes) : amont explicite
+no-resolv
+{% for s in dns_upstream %}
+server={{ s }}
+{% endfor %}
+domain-needed
+bogus-priv
+cache-size=1000
+
+# {{ dns_domain }} est local : jamais transmis a l'amont
+local=/{{ dns_domain }}/
+
+# Enregistrements A
+{% for name, ip in dns_a_records.items() %}
+host-record={{ name }}.{{ dns_domain }},{{ ip }}
+{% endfor %}
+
+# CNAME
+{% for name, target in dns_cnames.items() %}
+cname={{ name }}.{{ dns_domain }},{{ target }}.{{ dns_domain }}
+{% endfor %}

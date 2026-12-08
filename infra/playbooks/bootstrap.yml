@@ -1,0 +1,154 @@
+---
+# Bootstrap du cluster : namespaces, RBAC CI/Chaos, taint du master.
+#   ansible-playbook -i inventory.ini playbooks/bootstrap.yml
+# Execute sur le master avec le kubeconfig admin local (k3s kubectl).
+# Les secrets (phoenix-db, registry-auth) ne sont PAS geres ici.
+
+- name: Bootstrap Kubernetes Phoenix
+  hosts: master
+  gather_facts: false
+  vars:
+    kubectl: k3s kubectl
+    phoenix_namespaces: [phoenix-staging, phoenix-prod]
+    chaos_namespace: phoenix-staging
+    master_taint: dedicated=control:NoSchedule
+    # Deployments systeme a deplacer hors du master apres le taint
+    system_deployments:
+      - {name: coredns, selector: k8s-app=kube-dns}
+      - {name: metrics-server, selector: k8s-app=metrics-server}
+      - {name: local-path-provisioner, selector: app=local-path-provisioner}
+    # Outils Docker de devops01 publies via Traefik (<nom>.phoenix.lab:80)
+    dns_domain: phoenix.lab
+    external_namespace: monitoring
+    external_target_ip: "{{ hostvars[groups['devops'][0]].ansible_host }}"
+    external_services:
+      - {name: grafana, port: 3000}
+      - {name: prometheus, port: 9090}
+      - {name: blackbox, port: 9115}
+    # Matrice attendue (doc 02, chap. 08/12)
+    rbac_checks:
+      - {sa: "phoenix-staging:ci-deploy", ns: phoenix-staging, verb: patch, res: deployments, expect: "yes"}
+      - {sa: "phoenix-staging:ci-deploy", ns: phoenix-staging, verb: get, res: secrets, expect: "no"}
+      - {sa: "phoenix-staging:ci-deploy", ns: phoenix-staging, verb: delete, res: pods, expect: "no"}
+      - {sa: "phoenix-staging:ci-deploy", ns: phoenix-prod, verb: patch, res: deployments, expect: "no"}
+      - {sa: "phoenix-prod:ci-deploy", ns: phoenix-prod, verb: patch, res: deployments, expect: "yes"}
+      - {sa: "phoenix-prod:ci-deploy", ns: phoenix-prod, verb: get, res: secrets, expect: "no"}
+      - {sa: "phoenix-staging:chaos", ns: phoenix-staging, verb: delete, res: pods, expect: "yes"}
+      - {sa: "phoenix-staging:chaos", ns: phoenix-staging, verb: delete, res: deployments, expect: "no"}
+      - {sa: "phoenix-staging:chaos", ns: phoenix-staging, verb: get, res: secrets, expect: "no"}
+      - {sa: "phoenix-staging:chaos", ns: phoenix-prod, verb: delete, res: pods, expect: "no"}
+      - {sa: "phoenix-staging:chaos", ns: phoenix-prod, verb: list, res: pods, expect: "no"}
+  tasks:
+    # ---------- Pre-verifications (le doc impose de verifier avant le taint) ----------
+    - name: Verifier que tous les noeuds sont Ready
+      ansible.builtin.command: >-
+        {{ kubectl }} get nodes
+        -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
+      register: nodes_ready
+      changed_when: false
+      failed_when: nodes_ready.stdout_lines | reject('search', '=True$') | list | length > 0
+
+    - name: Verifier que les pods systeme sont sains
+      ansible.builtin.command: >-
+        {{ kubectl }} -n kube-system get pods
+        --field-selector=status.phase!=Running,status.phase!=Succeeded -o name
+      register: sys_unhealthy
+      changed_when: false
+      failed_when: sys_unhealthy.stdout | length > 0
+
+    # ---------- Namespaces ----------
+    - name: Namespaces phoenix-staging et phoenix-prod
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../templates/k8s-namespaces.yaml.j2') }}"
+      register: ns_apply
+      changed_when: "'created' in ns_apply.stdout or 'configured' in ns_apply.stdout"
+
+    # ---------- RBAC ----------
+    - name: RBAC ci-deploy dans chaque namespace
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../templates/k8s-rbac-ci-deploy.yaml.j2') }}"
+      loop: "{{ phoenix_namespaces }}"
+      loop_control: {loop_var: ns}
+      register: ci_apply
+      changed_when: "'created' in ci_apply.stdout or 'configured' in ci_apply.stdout"
+
+    - name: RBAC chaos (recette uniquement)
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../templates/k8s-rbac-chaos.yaml.j2') }}"
+      register: chaos_apply
+      changed_when: "'created' in chaos_apply.stdout or 'configured' in chaos_apply.stdout"
+
+    # ---------- Outils de devops01 derriere Traefik ----------
+    - name: Routage Traefik vers Grafana, Prometheus, Blackbox (devops01)
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../templates/k8s-external-services.yaml.j2') }}"
+      register: ext_apply
+      changed_when: "'created' in ext_apply.stdout or 'configured' in ext_apply.stdout"
+
+    # ---------- Taint du master ----------
+    - name: Lire les taints du master
+      ansible.builtin.command: >-
+        {{ kubectl }} get node {{ inventory_hostname }}
+        -o jsonpath='{range .spec.taints[*]}{.key}={.value}:{.effect}{"\n"}{end}'
+      register: master_taints
+      changed_when: false
+
+    - name: Poser le taint {{ master_taint }}
+      ansible.builtin.command: "{{ kubectl }} taint nodes {{ inventory_hostname }} {{ master_taint }}"
+      when: master_taint not in master_taints.stdout_lines
+
+    # ---------- Deplacer les pods systeme hors du master ----------
+    - name: Localiser les pods systeme
+      ansible.builtin.command: >-
+        {{ kubectl }} -n kube-system get pods -l {{ item.selector }}
+        -o jsonpath='{.items[*].spec.nodeName}'
+      loop: "{{ system_deployments }}"
+      register: sys_pods
+      changed_when: false
+
+    - name: Redemarrer les deployments systeme encore sur le master
+      ansible.builtin.command: "{{ kubectl }} -n kube-system rollout restart deploy/{{ item.item.name }}"
+      loop: "{{ sys_pods.results }}"
+      loop_control: {label: "{{ item.item.name }}"}
+      when: inventory_hostname in item.stdout.split()
+
+    - name: Attendre la fin des rollouts systeme
+      ansible.builtin.command: "{{ kubectl }} -n kube-system rollout status deploy/{{ item.name }} --timeout=180s"
+      loop: "{{ system_deployments }}"
+      changed_when: false
+
+    # ---------- Verifications ----------
+    - name: Controle RBAC (kubectl auth can-i)
+      ansible.builtin.command: >-
+        {{ kubectl }} auth can-i {{ item.verb }} {{ item.res }} -n {{ item.ns }}
+        --as=system:serviceaccount:{{ item.sa }}
+      loop: "{{ rbac_checks }}"
+      loop_control: {label: "{{ item.sa }} {{ item.verb }} {{ item.res }} -n {{ item.ns }} => {{ item.expect }}"}
+      register: canI
+      changed_when: false
+      failed_when: canI.stdout != item.expect
+
+    - name: Verifier la resolution DNS interne apres deplacement de CoreDNS
+      ansible.builtin.command: >-
+        {{ kubectl }} -n kube-system get endpointslices -l kubernetes.io/service-name=kube-dns
+        -o jsonpath='{.items[*].endpoints[*].conditions.ready}'
+      register: dns_ready
+      changed_when: false
+      failed_when: "'true' not in dns_ready.stdout"
+
+    - name: Verifier chaque outil via Traefik (worker01:80, en-tete Host)
+      ansible.builtin.uri:
+        url: "http://{{ hostvars[groups['workers'][0]].ansible_host }}/"
+        headers: {Host: "{{ item.name }}.{{ dns_domain }}"}
+        follow_redirects: none
+        status_code: [200, 301, 302]
+      loop: "{{ external_services }}"
+      loop_control: {label: "{{ item.name }}.{{ dns_domain }}"}
+      register: ext_http
+      until: ext_http.status in [200, 301, 302]
+      retries: 6
+      delay: 5

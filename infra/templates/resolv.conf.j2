@@ -1,0 +1,8 @@
+# {{ ansible_managed }}
+# 1er : dnsmasq devops01 (zone {{ dns_domain }}) ; ensuite : amont direct en secours
+search {{ dns_domain }} home
+nameserver {{ dns_server_ip }}
+{% for s in dns_upstream %}
+nameserver {{ s }}
+{% endfor %}
+options timeout:2 attempts:2
