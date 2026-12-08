@@ -1,0 +1,46 @@
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.kubeconfig
+secrets/
+
+# Local
+.vscode/
+backups/
+
+# PhoenixOps Nexus
+*.sqlite
+*.sqlite3
+*.db
+*.db-wal
+*.db-shm
+*.sqlite3-wal
+*.sqlite3-shm
+notifications.env
+*.zip
+
+# PhoenixOps Nexus
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.sqlite*
+*.db
+*.db-wal
+*.db-shm
+*.kubeconfig
+notifications.env
+*.zip
+secrets/
+backups/
