@@ -44,3 +44,6 @@ notifications.env
 *.zip
 secrets/
 backups/
+
+# Windows download metadata
+*:Zone.Identifier
