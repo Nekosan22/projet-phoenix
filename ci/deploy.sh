@@ -12,6 +12,7 @@ esac
 
 k() { kubectl -n "$NS" "$@"; }
 
+# 1. Capture des anciennes images par nom de conteneur avant mutation
 old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')
 old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[?(@.name=="web")].image}')
 
@@ -20,8 +21,9 @@ if [ -z "$old_api" ] || [ -z "$old_web" ]; then
   exit 2
 fi
 
-API="$CI_REGISTRY_IMAGE/api:$CI_COMMIT_SHA"
-WEB="$CI_REGISTRY_IMAGE/web:$CI_COMMIT_SHA"
+# 2. Nouvelles images publiees sur GitHub Container Registry (ghcr.io)
+API="$IMAGE_PREFIX/api:$IMAGE_SHA"
+WEB="$IMAGE_PREFIX/web:$IMAGE_SHA"
 
 rollback() {
   echo 'Echec de release : restauration des images precedentes'
@@ -37,7 +39,7 @@ release() {
   k set image deploy/web web="$WEB" &&
   k rollout status deploy/api --timeout=120s &&
   k rollout status deploy/web --timeout=120s &&
-  bash ci/smoke.sh "$URL" "$CI_COMMIT_SHA"
+  bash ci/smoke.sh "$URL" "$IMAGE_SHA"
 }
 
 if ! release; then
