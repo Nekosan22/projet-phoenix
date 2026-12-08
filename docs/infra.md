@@ -22,9 +22,31 @@ ansible-playbook -i inventory.ini playbooks/bootstrap.yml    # namespaces, RBAC,
 ansible-playbook -i inventory.ini playbooks/secrets.yml      # secret phoenix-db (staging + prod)
 ansible-playbook -i inventory.ini playbooks/postgres.yml     # PostgreSQL (staging ; -e pg_ns=phoenix-prod)
 ansible-playbook -i inventory.ini playbooks/kubeconfigs.yml  # kubeconfigs limités CI / Chaos
+ansible-playbook -i inventory.ini playbooks/registry-auth.yml   # pull secret GitLab (token déposé au préalable)
+ansible-playbook -i inventory.ini playbooks/deploy-app.yml \
+  -e api_image=<registry>/api:<SHA> -e web_image=<registry>/web:<SHA>   # 1er déploiement api/web/Ingress
 ```
 
-Tous les playbooks sont rejouables : un second passage donne `changed=0`.
+Tous ces playbooks sont rejouables : un second passage donne `changed=0`.
+
+`deploy-app.yml` :
+* sans `-e api_image/web_image`, il conserve les images en cours, pour ne jamais réintroduire `bootstrap` ;
+* la prod exige `-e app_ns=phoenix-prod -e confirm_prod=true` ;
+* `-e dry_run=true` valide côté serveur sans rien appliquer.
+
+`registry-auth.yml` lit `/root/phoenix-secrets/registry-auth.env` sur devops01. Ce fichier est en `0600`, et son modèle est `infra/registry-auth.env.example`.
+
+## Sauvegarde PostgreSQL
+
+```
+ansible-playbook -i inventory.ini playbooks/backup.yml                       # staging
+ansible-playbook -i inventory.ini playbooks/backup.yml -e pg_ns=phoenix-prod
+```
+
+* `pg_dump -Fc` vers `/root/phoenix-backups/<namespace>/phoenix-<date>.dump` sur devops01 (`0600`, hors Git).
+* Test de restauration automatique dans un pod postgres **jetable** (volume éphémère). On compare le nombre de lignes de chaque table avec la source, puis le pod est supprimé.
+* Aucun ancien dump n'est supprimé.
+* À lancer avant le Game Day et avant tout test d'arrêt de la base.
 
 ## Réseau et DNS
 
