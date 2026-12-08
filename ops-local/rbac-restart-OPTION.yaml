@@ -1,0 +1,26 @@
+# Option explicitement validée par P2. Kubernetes RBAC autorise tout patch
+# du deployment api ; l'agent limite ses propres patches à l'annotation de restart.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: phoenix-nexus-restart
+  namespace: phoenix-staging
+rules:
+  - apiGroups: ["apps"]
+    resources: ["deployments"]
+    resourceNames: ["api"]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: phoenix-nexus-restart
+  namespace: phoenix-staging
+subjects:
+  - kind: ServiceAccount
+    name: phoenix-nexus
+    namespace: phoenix-staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: phoenix-nexus-restart
