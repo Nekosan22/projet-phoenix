@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+IMAGE_PREFIX="${IMAGE_PREFIX,,}"
+
 API="$IMAGE_PREFIX/api:$IMAGE_SHA"
 WEB="$IMAGE_PREFIX/web:$IMAGE_SHA"
 
