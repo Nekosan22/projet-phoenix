@@ -17,3 +17,4 @@ EXPOSE 8080
 STOPSIGNAL SIGQUIT
 
 CMD ["nginx", "-e", "stderr", "-g", "daemon off;"]
+COPY nexus7.js nexus7.css /usr/share/nginx/html/
