@@ -3,6 +3,7 @@ set -Eeuo pipefail
 umask 077
 [[ $EUID = 0 ]] || { echo 'Run on DevOps01 as root'; exit 1; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[[ ! -f "$ROOT/ops-nexus-v7/advanced.py" ]] || { echo "Enterprise checkout: install baseline V7 first, then prepare-advanced.sh and upgrade-advanced.sh"; exit 1; }
 BASE=/root/phoenix-p1/nexus-v6/gateway
 NAME=phoenix-nexus-v6
 LIVE="$BASE/nginx.conf"
@@ -13,7 +14,7 @@ UNIT=/etc/systemd/system/nexus-v7.service
 [[ -f "$LIVE" && -f "$PUBLIC/index.html" ]] || exit 1
 [[ ! -e "$PUBLIC/nexus7.js" && ! -e "$PUBLIC/nexus7.css" ]] || exit 1
 # Verify actual container bind mounts before changing any host files.
-docker inspect "$NAME" | python3 -c 'import json,sys; m={x["Destination"]:x["Source"] for x in json.load(sys.stdin)[0]["Mounts"]}; assert m.get("/etc/nginx/nginx.conf")==sys.argv[1] and m.get("/usr/share/nginx/html")==sys.argv[2],m' "$LIVE" "$PUBLIC"
+docker inspect "$NAME" | python3 -c 'import json,sys; m={x["Destination"]:x["Source"] for x in json.load(sys.stdin)[0]["Mounts"]}; assert m.get("/etc/nginx/conf.d/default.conf")==sys.argv[1] and m.get("/usr/share/nginx/html")==sys.argv[2],m' "$LIVE" "$PUBLIC"
 # Refuse to overwrite divergent V6 assets or configuration.
 python3 - "$ROOT" "$BASE" <<'PY'
 import sys,re

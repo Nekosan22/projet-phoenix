@@ -110,7 +110,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Host')!='127.0.0.1:8766': return self.respond(421,{'error':'Host'})
         p=urlsplit(self.path)
-        if p.path not in ('/snapshot','/history'): return self.respond(404,{'error':'Route inconnue'})
+        if p.path not in ('/snapshot','/history','/advanced'): return self.respond(404,{'error':'Route inconnue'})
         params=parse_qs(p.query,keep_blank_values=True)
         window=None
         if p.path=='/history':
@@ -119,7 +119,11 @@ class Handler(BaseHTTPRequestHandler):
         elif params: return self.respond(400,{'error':'Parametres interdits'})
         auth=authenticate(self.headers.get('Authorization',''))
         if auth!=200:return self.respond(auth,{'error':'Authentification requise' if auth==401 else 'Agent indisponible'})
-        try: return self.respond(200,collect(window))
+        try:
+            if p.path=='/advanced':
+                import advanced
+                return self.respond(200,advanced.collect(query))
+            return self.respond(200,collect(window))
         except (BrokenPipeError,ConnectionResetError): pass
     def do_POST(self): self.respond(405,{'error':'Lecture seule'})
     do_PUT=do_PATCH=do_DELETE=do_POST
