@@ -48,8 +48,17 @@ const commands=[['Live Command','code',()=>go('command')],['Vue d’ensemble','d
 function renderCommands(){const q=normalize($('command-search').value);const list=commands.filter(([label])=>normalize(label).includes(q));$('command-list').replaceChildren(...list.map(([label,ico,fn])=>{const b=el('button','command-item');b.append(iconWrap(ico,''),el('span','',label));b.addEventListener('click',()=>{$('command-dialog').close();fn();});return b;}));if(!list.length)$('command-list').append(el('p','muted','Aucune commande.'));}
 function openCommand(){$('command-search').value='';renderCommands();showDialog('command-dialog');$('command-search').focus();}
 let nxAgentToken='', nxBusy=false, nxCanRestart=false, nxCluster=false;
-const nxEndpoint='http://localhost:8765';
-const nxLocal=['localhost','127.0.0.1'].includes(location.hostname) && location.protocol==='http:' && location.port==='8080';
+const nxRemote = location.protocol === 'https:' &&
+    location.hostname === 'nexus.phoenix.lab';
+
+const nxEndpoint = nxRemote
+    ? '/nexus-agent'
+    : 'http://localhost:8765';
+
+const nxLocal = nxRemote ||
+    (['localhost','127.0.0.1'].includes(location.hostname) &&
+    location.protocol === 'http:' &&
+    location.port === '8080');
 function nxRenderTrace(){const box=$('nx-log');if(!box)return;const filter=$('nx-filter').value;const rows=nxTraces.filter(t=>filter==='all'||(filter==='errors'?(t.status>=400||t.outcome!=='OK'):t.method!=='GET'));box.replaceChildren();if(!rows.length)box.append(el('div','nx-log-empty','Aucune trace correspondant au filtre.'));for(const t of rows){const row=el('div','nx-log-row');row.append(el('time','',fmtTime(t.time)),el('span','nx-method',t.method),el('span','nx-path',t.path),el('span',t.outcome==='OK'?'nx-good':'nx-bad',t.status?String(t.status):'ERR'),el('span','nx-ms',t.ms+' ms'),el('span','nx-outcome',t.outcome));box.append(row);} $('nx-count').textContent=String(nxTraces.length);$('nx-summary').textContent=nxTraces.filter(t=>t.outcome!=='OK').length+' erreur(s) dans le journal';}
 function nxRenderStatus(){if(!$('nx-api'))return;for(const [id,check] of [['nx-api',state.checks.api],['nx-db',state.checks.db]]){const n=$(id);n.className=check?(check.ok?'nx-good':'nx-bad'):'';n.textContent=check?(check.ok?'Disponible · '+check.ms+' ms':'Indisponible'):'En attente';}const a=state.checks.api,d=state.checks.db;let text='Lancez les sondes pour obtenir une recommandation.';let cmd='docker compose ps\ndocker compose logs --tail=80 api';if(a&&!a.ok){text='FastAPI ne répond pas correctement. Vérifiez le proxy Nginx, le processus API et les événements de déploiement.';cmd='docker compose ps\ndocker compose logs --tail=80 web api';}else if(d&&!d.ok){text='Le processus API répond, mais la readiness échoue. Vérifiez PostgreSQL, le schéma et la connectivité API–BDD.';cmd='docker compose ps\ndocker compose logs --tail=80 postgres api';}else if(a?.ok&&d?.ok){text='Les deux sondes sont au vert. Aucun redémarrage recommandé. Si un incident persiste, examinez les traces et les métriques SRE.';}if(state.listError||state.statsError){text+=' La synchronisation des données est incomplète.';} $('nx-recommend').textContent=text;$('nx-runbook-code').textContent='# PC personnel / Ubuntu WSL\n'+cmd+'\n\n# DevOps01 / kubeconfig de recette autorisé\nkubectl -n phoenix-staging get pods\nkubectl -n phoenix-staging logs deployment/api --tail=80';}
 function nxAgentButtons(){document.querySelectorAll('[data-ops]').forEach(b=>b.disabled=!nxAgentToken||!nxCluster||nxBusy||(b.dataset.ops==='restart'&&!nxCanRestart));$('nx-connect').disabled=nxBusy;$('nx-disconnect').disabled=nxBusy||!nxAgentToken;}

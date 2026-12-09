@@ -1,0 +1,10 @@
+/tls/
+/public/
+*.key
+*.pem
+*.p12
+*.pfx
+*.sqlite3
+*.env
+token
+kubeconfig
