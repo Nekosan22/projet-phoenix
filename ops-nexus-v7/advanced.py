@@ -93,6 +93,8 @@ def collect(query):
         result=dict(generated_at=int(now),data={},errors={})
         def projected(path,fn):return [fn(x) for x in kget(path)]
         jobs={'nodes':lambda:projected('/api/v1/nodes?limit=150',project_node),'node_metrics':lambda:projected('/apis/metrics.k8s.io/v1beta1/nodes',project_metrics),'tls':tls_info,'evidence':evidence,'incidents':lambda:outages(query('probe_success{job="phoenix-probe"}','1h',int(now)))}
+        import ultimate
+        jobs['ultimate']=ultimate.collect
         for ns in NS:
             for key,route,fn in [('pods',f'/api/v1/namespaces/{ns}/pods?limit=150',project_pod),('deployments',f'/apis/apps/v1/namespaces/{ns}/deployments?limit=150',project_deploy),('pvc',f'/api/v1/namespaces/{ns}/persistentvolumeclaims?limit=150',project_pvc),('pod_metrics',f'/apis/metrics.k8s.io/v1beta1/namespaces/{ns}/pods',project_metrics)]:
                 jobs[ns+'/'+key]=lambda route=route,fn=fn:projected(route,fn)

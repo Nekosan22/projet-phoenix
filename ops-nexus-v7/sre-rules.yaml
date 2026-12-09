@@ -1,0 +1,50 @@
+  - name: phoenix-sre-advanced
+    rules:
+      - alert: PhoenixApiReplicaCoverage
+        expr: (sum(up{job="phoenix-api-pods",namespace="phoenix-prod"}) or vector(0)) < 2
+        for: 2m
+        labels:
+          severity: critical
+          namespace: phoenix-prod
+        annotations:
+          summary: Production - moins de deux API supervisées
+      - alert: PhoenixStagingReplicaCoverage
+        expr: (sum(up{job="phoenix-api-pods",namespace="phoenix-staging"}) or vector(0)) < 2
+        for: 2m
+        labels:
+          severity: warning
+          namespace: phoenix-staging
+        annotations:
+          summary: Staging - moins de deux API supervisées
+      - alert: PhoenixApiScrapeFailed
+        expr: up{job="phoenix-api-pods"} == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: Collecte API indisponible
+      - alert: PhoenixApiHighErrorRate
+        expr: |
+          (sum by(namespace,pod)(rate(phoenix_http_requests_total{job="phoenix-api-pods",status=~"5.."}[5m])) / sum by(namespace,pod)(rate(phoenix_http_requests_total{job="phoenix-api-pods"}[5m])) > 0.05)
+          and on(namespace,pod) (sum by(namespace,pod)(increase(phoenix_http_requests_total{job="phoenix-api-pods"}[5m])) >= 20)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: Plus de 5 % de réponses 5xx (minimum 20 requêtes)
+      - alert: PhoenixApiHighLatency
+        expr: |
+          (histogram_quantile(0.95,sum by(namespace,pod,le)(rate(phoenix_http_request_duration_seconds_bucket{job="phoenix-api-pods"}[5m]))) > 0.5)
+          and on(namespace,pod) (sum by(namespace,pod)(increase(phoenix_http_request_duration_seconds_count{job="phoenix-api-pods"}[5m])) >= 20)
+        for: 3m
+        labels:
+          severity: warning
+        annotations:
+          summary: P95 supérieur à 500 ms (minimum 20 requêtes)
+      - alert: PhoenixApiProcessCpuHigh
+        expr: rate(process_cpu_seconds_total{job="phoenix-api-pods"}[5m]) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: Processus API au-dessus de 80 % d'un coeur CPU

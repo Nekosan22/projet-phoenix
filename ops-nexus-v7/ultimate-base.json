@@ -1,0 +1,13 @@
+{
+  "frontend/nexus7.js": [
+    "2d33a931796dd8730689aa0b6ad33fdda09762c29780ffc029998579b264e445",
+    "0ff8e67ed5efdcf0f10fb2543bb78d3cae90369cb01eb7d3b216b10c91fb5803"
+  ],
+  "frontend/nexus7.css": [
+    "003171dd3d46bb62ab5f9f89a25dabe65c561283df8716a83aedb497718c8b07",
+    "849bf2998b9f17b159f4017cf6a5f55ee267e861017271468d9a5d8b632ee949"
+  ],
+  "ops-nexus-v7/advanced.py": [
+    "aa39078ed85e4c033c48dfc6565ffaed75eb442460c2412af86385c0f822d741"
+  ]
+}
