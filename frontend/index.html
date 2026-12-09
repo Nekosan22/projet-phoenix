@@ -5,6 +5,9 @@
   <meta name="theme-color" content="#10131c"><meta name="description" content="PhoenixOps — Centre de pilotage des incidents et de résilience opérationnelle.">
   <title>PhoenixOps · Nexus · Operations Intelligence</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script><script src="/nexus4.js" defer></script><script src="/nexus5.js" defer></script>
+<!-- BEGIN NEXUS V7 CSS -->
+<link rel="stylesheet" href="/nexus7.css">
+<!-- END NEXUS V7 CSS -->
 </head>
 <body>
 <a class="skip" href="#content">Aller au contenu</a>
@@ -82,4 +85,7 @@ docker compose logs --tail=80 api</pre><button class="btn ghost" id="nx-copy">Co
 <dialog id="command-dialog" class="modal command-modal"><div class="modal-head"><div><span class="overline">NAVIGATION</span><h2>Accès rapide</h2></div><button class="icon-button" data-close="command-dialog" aria-label="Fermer" data-icon="x"></button></div><input type="search" id="command-search" aria-label="Rechercher une commande" placeholder="Rechercher une commande…"><div id="command-list" class="command-list"></div><p class="muted">Échap pour fermer · Entrée pour lancer le premier résultat</p></dialog>
 <dialog class="modal" id="nx5-notifications"><div class="modal-head"><div><span class="overline">NEXUS SIGNAL</span><h2>Notifications</h2></div><button class="icon-button" id="nx5-close-notifications" aria-label="Fermer">×</button></div><div id="nx5-notification-list" class="nx5-list nx5-scroll"></div><button class="btn ghost" id="nx5-all-alerts">Centre d’alertes ↗</button></dialog><div id="toasts" class="toast-stack" role="status" aria-live="polite"></div>
 <noscript>Activez JavaScript pour utiliser PhoenixOps.</noscript>
+<!-- BEGIN NEXUS V7 JS -->
+<script src="/nexus7.js" defer></script>
+<!-- END NEXUS V7 JS -->
 </body></html>
