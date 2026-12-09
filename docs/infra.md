@@ -21,7 +21,7 @@ ansible-playbook -i inventory.ini playbooks/dns.yml          # zone phoenix.lab 
 ansible-playbook -i inventory.ini playbooks/bootstrap.yml    # namespaces, RBAC, taint master, routage monitoring
 ansible-playbook -i inventory.ini playbooks/secrets.yml      # secret phoenix-db (staging + prod)
 ansible-playbook -i inventory.ini playbooks/postgres.yml     # PostgreSQL (staging ; -e pg_ns=phoenix-prod)
-ansible-playbook -i inventory.ini playbooks/kubeconfigs.yml  # kubeconfigs limités CI / Chaos
+ansible-playbook -i inventory.ini playbooks/kubeconfigs.yml  # kubeconfigs limités CI / Chaos / ops-local
 ansible-playbook -i inventory.ini playbooks/registry-auth.yml   # pull secret GitLab (token déposé au préalable)
 ansible-playbook -i inventory.ini playbooks/deploy-app.yml \
   -e api_image=<registry>/api:<SHA> -e web_image=<registry>/web:<SHA>   # 1er déploiement api/web/Ingress
@@ -80,6 +80,7 @@ Manifestes : `k8s/base` (postgres, api, web) et `k8s/overlays/{staging,prod}` (n
 |---|---|---|
 | `ci-deploy` | deployments : get, list, watch, patch | staging, prod |
 | `chaos` | pods : get, list, watch, delete ; deployments : get, list, watch | staging uniquement |
+| `phoenix-nexus` | pods, events, services : get, list ; pods/log : get ; deployment `api` : get | staging uniquement (RBAC `ops-local/rbac-staging.yaml`, l'option restart n'est pas appliquée) |
 
 Vérifié par `bootstrap.yml` (`kubectl auth can-i`) : CI sans accès aux secrets, Chaos refusé en prod, aucun accès aux nœuds.
 
@@ -88,7 +89,7 @@ Vérifié par `bootstrap.yml` (`kubectl auth can-i`) : CI sans accès aux secret
 Stockés sur devops01 dans `/root/phoenix-secrets/` (0700, root) :
 
 * `phoenix-db-<ns>.env` / `.password` : mot de passe PostgreSQL et `DATABASE_URL` par namespace (générés une fois par `secrets.yml`).
-* `kubeconfigs/<ns>-<sa>.kubeconfig` : kubeconfigs limités (`KUBE_STAGING`, `KUBE_PROD` pour la CI ; Chaos pour P4).
+* `kubeconfigs/<ns>-<sa>.kubeconfig` : kubeconfigs limités (`KUBE_STAGING`, `KUBE_PROD` pour la CI ; Chaos pour P4 ; `phoenix-staging-phoenix-nexus.kubeconfig`, contexte `phoenix-nexus`, pour le connecteur ops-local).
 
 Le kubeconfig admin est dans `/root/.kube/config` sur devops01 ; il ne doit jamais être fourni à la CI ni au Chaos Center.
 
