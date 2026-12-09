@@ -9,6 +9,10 @@ on:
         description: "Publier les images sans déployer (true/false)"
         type: boolean
         default: false
+      deploy_production:
+        description: "Autoriser le deploiement en production"
+        type: boolean
+        default: false
 
 concurrency:
   group: phoenix-${{ github.ref }}
@@ -16,12 +20,13 @@ concurrency:
 
 env:
   REGISTRY: ghcr.io
-  IMAGE_PREFIX: ghcr.io/nekosan22/projet-phoenix
+  IMAGE_PREFIX: ghcr.io/${{ github.repository }}
   STAGING_URL: http://staging.phoenix.lab
   PROD_URL: http://app.phoenix.lab
 
 jobs:
   test:
+    if: github.ref == 'refs/heads/main'
     runs-on: [self-hosted, phoenix]
     steps:
       - uses: actions/checkout@v4
@@ -67,7 +72,7 @@ jobs:
 
   staging:
     needs: publish
-    if: ${{ inputs.bootstrap_only != true }}
+    if: ${{ inputs.bootstrap_only != true && vars.PHOENIX_DEPLOY_ENABLED == 'true' }}
     runs-on: [self-hosted, phoenix]
     environment: staging
     steps:
@@ -77,6 +82,11 @@ jobs:
           KUBE_CONFIG_DATA: ${{ secrets.KUBE_STAGING }}
           IMAGE_SHA: ${{ github.sha }}
         run: |
+          if [ -z "$KUBE_CONFIG_DATA" ]; then
+            echo "Secret Kubernetes absent ou vide"
+            exit 2
+          fi
+          umask 077
           KUBE_FILE=$(mktemp)
           trap 'rm -f "$KUBE_FILE"' EXIT
           printf '%s' "$KUBE_CONFIG_DATA" > "$KUBE_FILE"
@@ -84,7 +94,7 @@ jobs:
 
   production:
     needs: staging
-    if: ${{ inputs.bootstrap_only != true }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.deploy_production == true && inputs.bootstrap_only != true && github.ref == 'refs/heads/main' }}
     runs-on: [self-hosted, phoenix]
     environment: production
     steps:
@@ -95,6 +105,11 @@ jobs:
           IMAGE_SHA: ${{ github.sha }}
         run: |
           bash ci/smoke.sh "$STAGING_URL" "$IMAGE_SHA"
+          if [ -z "$KUBE_CONFIG_DATA" ]; then
+            echo "Secret Kubernetes absent ou vide"
+            exit 2
+          fi
+          umask 077
           KUBE_FILE=$(mktemp)
           trap 'rm -f "$KUBE_FILE"' EXIT
           printf '%s' "$KUBE_CONFIG_DATA" > "$KUBE_FILE"

@@ -1,54 +1,99 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-export KUBECONFIG="$1"
-NS="$2"
-URL="$3"
+export KUBECONFIG="${1:?Kubeconfig obligatoire}"
+NS="${2:?Namespace obligatoire}"
+URL="${3:?URL obligatoire}"
+
+IMAGE_PREFIX="${IMAGE_PREFIX,,}"
 
 case "$NS" in
-  phoenix-staging|phoenix-prod) ;;
-  *) echo "Namespace invalide: $NS" >&2; exit 2 ;;
+    phoenix-staging|phoenix-prod) ;;
+    *) echo "Namespace interdit"; exit 2 ;;
 esac
 
-k() { kubectl -n "$NS" "$@"; }
+k() {
+    kubectl -n "$NS" "$@"
+}
 
-# 1. Capture des anciennes images par nom de conteneur avant mutation
-old_api=$(k get deploy api -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')
-old_web=$(k get deploy web -o jsonpath='{.spec.template.spec.containers[?(@.name=="web")].image}')
+echo "===== VERIFICATIONS ====="
 
-if [ -z "$old_api" ] || [ -z "$old_web" ]; then
-  echo "Impossible de recuperer les images actuelles de api ou web" >&2
-  exit 2
-fi
+test -s "$KUBECONFIG"
 
-# 2. Nouvelles images publiees sur GitHub Container Registry (ghcr.io)
+k auth can-i patch deployments --quiet
+
+for app in api web; do
+    k get deployment "$app" -o json |
+        jq -e --arg app "$app" '
+            .spec.template.spec |
+            any(.imagePullSecrets[]?; .name == "registry-auth")
+            and any(.containers[];
+                .name == $app and
+                .imagePullPolicy == "IfNotPresent"
+            )
+        ' >/dev/null
+done
+
+old_api=$(k get deploy api \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="api")].image}')
+
+old_web=$(k get deploy web \
+    -o jsonpath='{.spec.template.spec.containers[?(@.name=="web")].image}')
+
+OLD_SHA=$(curl -fsS --max-time 10 \
+    "$URL/api/version" | jq -er .version)
+
+test "${old_api##*:}" = "$OLD_SHA"
+test "${old_web##*:}" = "$OLD_SHA"
+
 API="$IMAGE_PREFIX/api:$IMAGE_SHA"
 WEB="$IMAGE_PREFIX/web:$IMAGE_SHA"
 
+echo "Ancienne version : $OLD_SHA"
+echo "Nouvelle version : $IMAGE_SHA"
+
+bash ci/smoke.sh "$URL" "$OLD_SHA"
+
 rollback() {
-  echo 'Echec de release : restauration des images precedentes'
-  k set image deploy/api api="$old_api" || return 1
-  k set image deploy/web web="$old_web" || return 1
-  k rollout status deploy/api --timeout=120s || return 1
-  k rollout status deploy/web --timeout=120s || return 1
-  bash ci/smoke.sh "$URL" || return 1
+    local failed=0
+
+    echo "===== ROLLBACK ====="
+
+    k set image deploy/api api="$old_api" || failed=1
+    k set image deploy/web web="$old_web" || failed=1
+
+    k rollout status deploy/api --timeout=180s || failed=1
+    k rollout status deploy/web --timeout=180s || failed=1
+
+    bash ci/smoke.sh "$URL" "$OLD_SHA" || failed=1
+
+    return "$failed"
 }
 
 release() {
-  k set image deploy/api api="$API" &&
-  k set image deploy/web web="$WEB" &&
-  k rollout status deploy/api --timeout=120s &&
-  k rollout status deploy/web --timeout=120s &&
-  bash ci/smoke.sh "$URL" "$IMAGE_SHA"
+    k set image deploy/api api="$API" || return 1
+
+    k rollout status deploy/api \
+        --timeout=180s || return 1
+
+    k set image deploy/web web="$WEB" || return 1
+
+    k rollout status deploy/web \
+        --timeout=180s || return 1
+
+    bash ci/smoke.sh "$URL" "$IMAGE_SHA" || return 1
 }
 
-if ! release; then
-  if ! rollback; then
-    echo 'ROLLBACK EN ECHEC : intervention manuelle requise' >&2
-    exit 2
-  fi
-  echo 'Rollback OK ; release refusee'
-  exit 1
-fi
+echo "===== DEPLOIEMENT $NS ====="
 
-echo 'Release validee'
+if release; then
+    echo "RELEASE VALIDEE : $IMAGE_SHA"
+else
+    if rollback; then
+        echo "ROLLBACK VALIDE : $OLD_SHA"
+        exit 1
+    else
+        echo "ROLLBACK EN ECHEC : INTERVENTION REQUISE"
+        exit 2
+    fi
+fi
