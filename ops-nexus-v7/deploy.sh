@@ -3,6 +3,7 @@ set -Eeuo pipefail
 umask 077
 [[ $EUID = 0 ]] || { echo 'Run on DevOps01 as root'; exit 1; }
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+[[ ! -f "$ROOT/ops-nexus-v7/advanced.py" ]] || { echo "Enterprise checkout: install baseline V7 first, then prepare-advanced.sh and upgrade-advanced.sh"; exit 1; }
 BASE=/root/phoenix-p1/nexus-v6/gateway
 NAME=phoenix-nexus-v6
 LIVE="$BASE/nginx.conf"

@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nexus-enterprise
+  namespace: phoenix-monitoring
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: phoenix-nexus-enterprise-nodes
+rules:
+  - apiGroups: ['']
+    resources: ['nodes']
+    verbs: ['list']
+  - apiGroups: ['metrics.k8s.io']
+    resources: ['nodes']
+    verbs: ['list']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: phoenix-nexus-enterprise-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: phoenix-nexus-enterprise-nodes
+subjects:
+  - kind: ServiceAccount
+    name: nexus-enterprise
+    namespace: phoenix-monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: phoenix-nexus-enterprise-workloads
+rules:
+  - apiGroups: ['']
+    resources: ['pods','persistentvolumeclaims']
+    verbs: ['list']
+  - apiGroups: ['apps']
+    resources: ['deployments']
+    verbs: ['list']
+  - apiGroups: ['metrics.k8s.io']
+    resources: ['pods']
+    verbs: ['list']
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: phoenix-nexus-enterprise
+  namespace: phoenix-staging
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: phoenix-nexus-enterprise-workloads
+subjects:
+  - kind: ServiceAccount
+    name: nexus-enterprise
+    namespace: phoenix-monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: phoenix-nexus-enterprise
+  namespace: phoenix-prod
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: phoenix-nexus-enterprise-workloads
+subjects:
+  - kind: ServiceAccount
+    name: nexus-enterprise
+    namespace: phoenix-monitoring
