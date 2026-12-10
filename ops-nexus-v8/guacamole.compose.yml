@@ -1,0 +1,49 @@
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: guacamole
+      POSTGRES_USER: guacamole
+      POSTGRES_PASSWORD: ${GUAC_DB_PASSWORD:?missing}
+    volumes:
+      - dbdata:/var/lib/postgresql/data
+      - ./initdb.sql:/docker-entrypoint-initdb.d/001-guacamole.sql:ro
+    networks: [private]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U guacamole -d guacamole']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  guacd:
+    image: guacamole/guacd:1.6.0
+    restart: unless-stopped
+    networks: [private, egress]
+    volumes:
+      - recordings:/recordings
+  guacamole:
+    image: guacamole/guacamole:1.6.0
+    restart: unless-stopped
+    depends_on:
+      db: {condition: service_healthy}
+      guacd: {condition: service_started}
+    environment:
+      GUACD_HOSTNAME: guacd
+      POSTGRESQL_HOSTNAME: db
+      POSTGRESQL_DATABASE: guacamole
+      POSTGRESQL_USERNAME: guacamole
+      POSTGRESQL_PASSWORD: ${GUAC_DB_PASSWORD:?missing}
+      POSTGRESQL_ENABLED: "true"
+      RECORDING_ENABLED: "true"
+      RECORDING_SEARCH_PATH: /recordings
+      API_SESSION_TIMEOUT: 30
+    ports: ['127.0.0.1:8780:8080']
+    volumes:
+      - recordings:/recordings:ro
+    networks: [private, egress]
+networks:
+  private: {internal: true}
+  egress: {}
+volumes:
+  dbdata: {}
+  recordings: {}
