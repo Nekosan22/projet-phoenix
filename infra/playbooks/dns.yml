@@ -1,0 +1,89 @@
+---
+# DNS prive phoenix.lab : dnsmasq sur devops01 + resolveur des VM.
+#   ansible-playbook -i inventory.ini playbooks/dns.yml
+# Enregistrements : infra/vars/dns.yml
+
+- name: Serveur DNS dnsmasq (zone phoenix.lab)
+  hosts: devops
+  gather_facts: false
+  vars_files: [../vars/dns.yml]
+  tasks:
+    - name: Creer /etc/dnsmasq.d
+      ansible.builtin.file:
+        path: /etc/dnsmasq.d
+        state: directory
+        mode: "0755"
+
+    - name: Deployer la configuration de zone (avant installation du paquet)
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/dnsmasq-phoenix.conf.j2"
+        dest: /etc/dnsmasq.d/phoenix.conf
+        mode: "0644"
+      register: dnsmasq_conf
+
+    - name: Installer dnsmasq
+      ansible.builtin.apt:
+        name: dnsmasq
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Verifier la syntaxe dnsmasq
+      ansible.builtin.command: dnsmasq --test
+      changed_when: false
+
+    - name: Service dnsmasq actif et active au demarrage
+      ansible.builtin.systemd_service:
+        name: dnsmasq
+        state: started
+        enabled: true
+
+    - name: Recharger dnsmasq si la zone a change
+      ansible.builtin.systemd_service:
+        name: dnsmasq
+        state: restarted
+      when: dnsmasq_conf is changed
+
+    - name: Attendre dnsmasq sur le LAN (53/tcp)
+      ansible.builtin.wait_for:
+        host: "{{ dns_server_ip }}"
+        port: 53
+        timeout: 30
+
+- name: Resolveur des VM vers dnsmasq
+  hosts: all
+  gather_facts: false
+  vars_files: [../vars/dns.yml]
+  tasks:
+    # Garde-fou : on ne bascule le resolveur que si dnsmasq repond pour la zone
+    - name: Interroger directement dnsmasq avant bascule (sans passer par resolv.conf)
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import socket, struct, sys
+            q = b"\x12\x34\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+            for p in "ingress.{{ dns_domain }}".split("."):
+                q += bytes([len(p)]) + p.encode()
+            q += b"\x00\x00\x01\x00\x01"
+            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.settimeout(3)
+            s.sendto(q, ("{{ dns_server_ip }}", 53))
+            r = s.recv(512)
+            sys.exit(0 if struct.unpack(">H", r[6:8])[0] > 0 else 1)
+      changed_when: false
+
+    - name: Ecrire /etc/resolv.conf (sauvegarde de l'original)
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/resolv.conf.j2"
+        dest: /etc/resolv.conf
+        mode: "0644"
+        backup: true
+
+    - name: Verifier la resolution interne et externe
+      ansible.builtin.command: "getent hosts {{ item }}"
+      loop:
+        - "staging.{{ dns_domain }}"
+        - "k8s.{{ dns_domain }}"
+        - gitlab.com
+      changed_when: false

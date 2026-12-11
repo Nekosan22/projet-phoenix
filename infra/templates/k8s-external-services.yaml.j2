@@ -1,0 +1,50 @@
+# {{ ansible_managed }}
+# Outils hors cluster (Docker sur devops01) publies via Traefik :
+# Service sans selecteur + EndpointSlice manuelle vers l'IP de devops01 + Ingress.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ external_namespace }}
+  labels:
+    app.kubernetes.io/part-of: phoenix
+{% for svc in external_services %}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ svc.name }}
+  namespace: {{ external_namespace }}
+spec:
+  ports:
+    - {name: http, port: 80, targetPort: {{ svc.port }}, protocol: TCP}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: {{ svc.name }}-devops01
+  namespace: {{ external_namespace }}
+  labels:
+    kubernetes.io/service-name: {{ svc.name }}
+    endpointslice.kubernetes.io/managed-by: ansible
+addressType: IPv4
+ports:
+  - {name: http, port: {{ svc.port }}, protocol: TCP}
+endpoints:
+  - addresses: ["{{ external_target_ip }}"]
+    conditions: {ready: true}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ svc.name }}
+  namespace: {{ external_namespace }}
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: {{ svc.name }}.{{ dns_domain }}
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: {{ svc.name }}, port: {number: 80}}}
+{% endfor %}

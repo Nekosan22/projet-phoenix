@@ -1,0 +1,21 @@
+# {{ ansible_managed }}
+# CI (P3) : lire et patcher les Deployments du namespace. Pas de secrets, pas de noeuds.
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: ci-deploy, namespace: {{ ns }}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: ci-deploy, namespace: {{ ns }}}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: [get, list, watch, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: ci-deploy, namespace: {{ ns }}}
+subjects:
+  - {kind: ServiceAccount, name: ci-deploy, namespace: {{ ns }}}
+roleRef:
+  {apiGroup: rbac.authorization.k8s.io, kind: Role, name: ci-deploy}

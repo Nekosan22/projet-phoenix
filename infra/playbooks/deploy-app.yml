@@ -1,0 +1,128 @@
+---
+# Deploiement des manifestes applicatifs (doc 02, chap. 07) : postgres, api, web, Ingress.
+#
+# Premier deploiement (SHA publies par la CI) :
+#   ansible-playbook -i inventory.ini playbooks/deploy-app.yml \
+#     -e api_image=registry.gitlab.com/projet-phoenix-group/projet-phoenix/api:<SHA> \
+#     -e web_image=registry.gitlab.com/projet-phoenix-group/projet-phoenix/web:<SHA>
+#
+# Changement de manifeste plus tard (images NON fournies) : les images en cours sont
+# conservees, pour ne jamais reintroduire phoenix-*:bootstrap (la CI pilote les images).
+#
+# Prod : -e app_ns=phoenix-prod -e confirm_prod=true (apres accord de l'equipe).
+# Validation sans rien appliquer : -e dry_run=true (kubectl apply --dry-run=server).
+
+- name: Deploiement applicatif
+  hosts: devops
+  gather_facts: false
+  vars:
+    kubectl: kubectl
+    app_ns: phoenix-staging
+    confirm_prod: false
+    dry_run: false
+    api_image: ""
+    web_image: ""
+    k8s_dir: "{{ playbook_dir }}/../../k8s"
+    overlays: {phoenix-staging: staging, phoenix-prod: prod}
+    hosts_by_ns: {phoenix-staging: staging.phoenix.lab, phoenix-prod: app.phoenix.lab}
+    ingress_ip: "{{ hostvars[groups['workers'][0]].ansible_host }}"
+  tasks:
+    # ---------- Garde-fous ----------
+    - name: Namespace autorise
+      ansible.builtin.assert:
+        that: app_ns in overlays
+        fail_msg: "app_ns doit etre phoenix-staging ou phoenix-prod"
+
+    - name: Confirmation explicite pour la prod
+      ansible.builtin.assert:
+        that: app_ns != 'phoenix-prod' or (confirm_prod | bool)
+        fail_msg: "Deploiement prod : ajouter -e confirm_prod=true apres accord de l'equipe"
+
+    - name: Prerequis presents (secrets phoenix-db et registry-auth)
+      ansible.builtin.command: "{{ kubectl }} -n {{ app_ns }} get secret {{ item }} -o name"
+      loop: [phoenix-db, registry-auth]
+      register: prereq
+      changed_when: false
+      failed_when: false
+
+    - name: Arreter si un prerequis manque (sauf dry_run)
+      ansible.builtin.fail:
+        msg: >-
+          Secret(s) manquant(s) dans {{ app_ns }} :
+          {{ prereq.results | rejectattr('rc', 'eq', 0) | map(attribute='item') | join(', ') }}.
+          Lancer secrets.yml / registry-auth.yml.
+      when:
+        - prereq.results | rejectattr('rc', 'eq', 0) | list | length > 0
+        - not (dry_run | bool)
+
+    # ---------- Choix des images ----------
+    - name: Images actuellement deployees
+      ansible.builtin.command: >-
+        {{ kubectl }} -n {{ app_ns }} get deploy {{ item }}
+        -o jsonpath='{.spec.template.spec.containers[0].image}'
+      loop: [api, web]
+      register: current_images
+      changed_when: false
+      failed_when: false
+
+    - name: Images retenues (fournies, sinon celles en cours)
+      ansible.builtin.set_fact:
+        final_api: "{{ api_image if api_image | length > 0 else current_images.results[0].stdout }}"
+        final_web: "{{ web_image if web_image | length > 0 else current_images.results[1].stdout }}"
+
+    - name: Refuser une image vide, bootstrap ou sans tag
+      ansible.builtin.assert:
+        that:
+          - item | length > 0
+          - "'bootstrap' not in item"
+          - item is match('^[a-z0-9.-]+(:[0-9]+)?/[^:@ ]+[:@][^ ]+$')
+        fail_msg: >-
+          Image invalide '{{ item }}'. Au premier deploiement, fournir -e api_image=... -e web_image=...
+          (chemin complet registry/projet/composant:SHA).
+      loop: [ "{{ final_api }}", "{{ final_web }}" ]
+
+    # ---------- Rendu et application ----------
+    - name: Rendu Kustomize de l'overlay {{ overlays[app_ns] }}
+      ansible.builtin.command: "{{ kubectl }} kustomize {{ k8s_dir }}/overlays/{{ overlays[app_ns] }}"
+      register: rendered
+      changed_when: false
+
+    - name: Appliquer les manifestes avec les images retenues
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply {{ '--dry-run=server' if dry_run | bool else '' }} -f -"
+        stdin: >-
+          {{ rendered.stdout
+             | replace('phoenix-api:bootstrap', final_api)
+             | replace('phoenix-web:bootstrap', final_web) }}
+      register: applied
+      changed_when: >-
+        not (dry_run | bool) and
+        ('created' in applied.stdout or 'configured' in applied.stdout)
+
+    - name: Resultat de l'application
+      ansible.builtin.debug:
+        var: applied.stdout_lines
+
+    # ---------- Verification ----------
+    - name: Attendre les rollouts
+      ansible.builtin.command: "{{ kubectl }} -n {{ app_ns }} rollout status deploy/{{ item }} --timeout=180s"
+      loop: [postgres, api, web]
+      changed_when: false
+      when: not (dry_run | bool)
+
+    - name: Smoke test via Traefik (/readyz puis /api/version)
+      ansible.builtin.uri:
+        url: "http://{{ ingress_ip }}{{ item }}"
+        headers: {Host: "{{ hosts_by_ns[app_ns] }}"}
+        return_content: true
+      loop: [/readyz, /api/version, /]
+      register: smoke
+      until: smoke.status == 200
+      retries: 10
+      delay: 3
+      when: not (dry_run | bool)
+
+    - name: Version servie
+      ansible.builtin.debug:
+        msg: "{{ hosts_by_ns[app_ns] }} -> /api/version = {{ smoke.results[1].content | default('n/a') }}"
+      when: not (dry_run | bool)

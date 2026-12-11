@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+{% for ns in phoenix_namespaces %}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ ns }}
+  labels:
+    app.kubernetes.io/part-of: phoenix
+{% endfor %}

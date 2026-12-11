@@ -1,0 +1,148 @@
+---
+# Sauvegarde logique PostgreSQL (doc 02, chap. 09) + test de restauration.
+#   ansible-playbook -i inventory.ini playbooks/backup.yml                      # staging
+#   ansible-playbook -i inventory.ini playbooks/backup.yml -e pg_ns=phoenix-prod
+#   ansible-playbook -i inventory.ini playbooks/backup.yml -e restore_test=false # dump seul
+#
+# Le dump (format custom, pg_dump -Fc) est ecrit HORS du depot sur devops01 :
+#   /root/phoenix-backups/<namespace>/phoenix-<date>.dump   (0600, dossier 0700)
+# Le test de restauration se fait dans un pod postgres JETABLE (volume ephemere),
+# jamais dans la base source. Aucun ancien dump n'est supprime.
+
+- name: Sauvegarde PostgreSQL
+  hosts: devops
+  gather_facts: false
+  vars:
+    kubectl: kubectl
+    pg_ns: phoenix-staging
+    pg_user: phoenix
+    pg_db: phoenix
+    backup_root: /root/phoenix-backups
+    restore_test: true
+    restore_pod: pg-restore-test
+    restore_image: postgres:17-alpine
+  tasks:
+    - name: Refuser un namespace inattendu
+      ansible.builtin.assert:
+        that: pg_ns in ['phoenix-staging', 'phoenix-prod']
+
+    - name: Verifier que postgres est pret
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_ns }} rollout status deploy/postgres --timeout=60s"
+      changed_when: false
+
+    - name: Horodatage
+      ansible.builtin.command: date +%Y%m%d-%H%M%S
+      register: stamp
+      changed_when: false
+
+    - name: Dossier de sauvegarde (hors depot)
+      ansible.builtin.file:
+        path: "{{ backup_root }}/{{ pg_ns }}"
+        state: directory
+        mode: "0700"
+
+    - name: Definir le fichier de sortie
+      ansible.builtin.set_fact:
+        dump_file: "{{ backup_root }}/{{ pg_ns }}/phoenix-{{ stamp.stdout }}.dump"
+
+    # umask 077 : le fichier est cree directement en 0600
+    - name: pg_dump -Fc depuis le pod postgres
+      ansible.builtin.shell: >-
+        set -o pipefail;
+        umask 077;
+        {{ kubectl }} -n {{ pg_ns }} exec deploy/postgres --
+        pg_dump -U {{ pg_user }} -d {{ pg_db }} -Fc > {{ dump_file }}.part
+        && mv {{ dump_file }}.part {{ dump_file }}
+      args:
+        executable: /bin/bash
+        creates: "{{ dump_file }}"
+
+    - name: Verifier la taille du dump
+      ansible.builtin.stat:
+        path: "{{ dump_file }}"
+      register: dump_stat
+      failed_when: not dump_stat.stat.exists or dump_stat.stat.size < 100
+
+    # ---------- Test de restauration dans un pod jetable ----------
+    - name: Test de restauration
+      when: restore_test | bool
+      block:
+        - name: Supprimer un eventuel pod de test precedent
+          ansible.builtin.command: >-
+            {{ kubectl }} -n {{ pg_ns }} delete pod {{ restore_pod }} --ignore-not-found --wait=true
+          changed_when: false
+
+        - name: Demarrer un postgres jetable (volume ephemere)
+          ansible.builtin.command: >-
+            {{ kubectl }} -n {{ pg_ns }} run {{ restore_pod }} --image={{ restore_image }}
+            --restart=Never --labels=app=pg-restore-test
+            --env=POSTGRES_USER={{ pg_user }} --env=POSTGRES_DB={{ pg_db }}
+            --env=POSTGRES_HOST_AUTH_METHOD=trust
+          changed_when: true
+
+        - name: Attendre que le postgres jetable accepte les connexions
+          ansible.builtin.command: >-
+            {{ kubectl }} -n {{ pg_ns }} exec {{ restore_pod }} --
+            pg_isready -U {{ pg_user }} -d {{ pg_db }} -h 127.0.0.1
+          register: restore_ready
+          until: restore_ready.rc == 0
+          retries: 30
+          delay: 3
+          changed_when: false
+
+        - name: Restaurer le dump (pg_restore, erreur = echec)
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            {{ kubectl }} -n {{ pg_ns }} exec -i {{ restore_pod }} --
+            pg_restore -U {{ pg_user }} -d {{ pg_db }} --no-owner --exit-on-error < {{ dump_file }}
+          args:
+            executable: /bin/bash
+          changed_when: true
+
+        - name: Inventaire de la base restauree (nombre exact de lignes)
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            for t in $({{ kubectl }} -n {{ pg_ns }} exec {{ restore_pod }} --
+            psql -U {{ pg_user }} -d {{ pg_db }} -tAc "select relname from pg_stat_user_tables order by 1"); do
+            n=$({{ kubectl }} -n {{ pg_ns }} exec {{ restore_pod }} --
+            psql -U {{ pg_user }} -d {{ pg_db }} -tAc "select count(*) from \"$t\"");
+            echo "$t=$n"; done
+          args:
+            executable: /bin/bash
+          register: restored_inventory
+          changed_when: false
+
+        - name: Nombre exact de lignes dans la source
+          ansible.builtin.shell: >-
+            set -o pipefail;
+            for t in $({{ kubectl }} -n {{ pg_ns }} exec deploy/postgres --
+            psql -U {{ pg_user }} -d {{ pg_db }} -tAc "select relname from pg_stat_user_tables order by 1"); do
+            n=$({{ kubectl }} -n {{ pg_ns }} exec deploy/postgres --
+            psql -U {{ pg_user }} -d {{ pg_db }} -tAc "select count(*) from \"$t\"");
+            echo "$t=$n"; done
+          args:
+            executable: /bin/bash
+          register: source_counts
+          changed_when: false
+
+        - name: Comparer source et restauration
+          ansible.builtin.assert:
+            that:
+              - restored_inventory.stdout_lines | length > 0
+              - restored_inventory.stdout_lines == source_counts.stdout_lines
+            fail_msg: >-
+              Restauration differente de la source :
+              source={{ source_counts.stdout_lines }} restaure={{ restored_inventory.stdout_lines }}
+            success_msg: "Restauration conforme : {{ restored_inventory.stdout_lines }}"
+
+      always:
+        - name: Supprimer le postgres jetable
+          ansible.builtin.command: >-
+            {{ kubectl }} -n {{ pg_ns }} delete pod {{ restore_pod }} --ignore-not-found --wait=false
+          changed_when: false
+
+    - name: Resultat
+      ansible.builtin.debug:
+        msg:
+          - "Dump : {{ dump_file }} ({{ dump_stat.stat.size }} octets)"
+          - "Restauration testee : {{ restore_test | bool }}"

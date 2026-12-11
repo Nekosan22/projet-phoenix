@@ -1,0 +1,10 @@
+# {{ ansible_managed }}
+# Lu par K3s au demarrage : /etc/rancher/k3s/config.yaml
+node-name: {{ inventory_hostname }}
+node-ip: {{ ansible_host }}
+advertise-address: {{ ansible_host }}
+tls-san:
+  - {{ ansible_host }}
+  - {{ inventory_hostname }}
+write-kubeconfig-mode: "0600"
+# Traefik, local-path et metrics-server restent actives (pas de "disable").

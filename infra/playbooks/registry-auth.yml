@@ -1,0 +1,87 @@
+---
+# Pull secret registry-auth (doc 02, chap. 04) dans chaque namespace.
+#   1. Deposer le deploy token GitLab (read_registry) sur devops01 :
+#        /root/phoenix-secrets/registry-auth.env   (modele : infra/registry-auth.env.example)
+#   2. ansible-playbook -i inventory.ini playbooks/registry-auth.yml
+# Idempotent : le Secret n'est reecrit que si les identifiants changent.
+
+- name: Secret registry-auth
+  hosts: master
+  gather_facts: false
+  vars:
+    kubectl: k3s kubectl
+    registry_namespaces: [phoenix-staging, phoenix-prod]
+    registry_env_file: /root/phoenix-secrets/registry-auth.env
+  tasks:
+    - name: Verifier la presence du fichier d'identifiants
+      ansible.builtin.stat:
+        path: "{{ registry_env_file }}"
+      delegate_to: localhost
+      register: env_stat
+
+    - name: Arreter proprement si le token n'est pas encore depose
+      ansible.builtin.fail:
+        msg: >-
+          {{ registry_env_file }} absent sur devops01. Y deposer le deploy token GitLab
+          (scope read_registry) au format de infra/registry-auth.env.example, en mode 0600.
+      when: not env_stat.stat.exists
+
+    - name: Refuser un fichier lisible par d'autres que root
+      ansible.builtin.assert:
+        that: env_stat.stat.mode in ['0600', '0400']
+        fail_msg: "chmod 600 {{ registry_env_file }}"
+
+    - name: Lire les identifiants
+      ansible.builtin.set_fact:
+        registry: >-
+          {{ dict(lookup('ansible.builtin.file', registry_env_file).splitlines()
+                  | map('trim') | select('match', '^[A-Z_]+=')
+                  | map('regex_findall', '^([A-Z_]+)=(.*)$') | map('first') | list) }}
+      no_log: true
+
+    - name: Verifier que les 3 variables sont renseignees
+      ansible.builtin.assert:
+        that:
+          - registry.REGISTRY_SERVER | default('') | length > 0
+          - registry.REGISTRY_USER | default('') | length > 0
+          - registry.REGISTRY_PASSWORD | default('') | length > 0
+          - "'remplacer' not in registry.REGISTRY_PASSWORD"
+        fail_msg: "REGISTRY_SERVER, REGISTRY_USER et REGISTRY_PASSWORD doivent etre renseignes"
+      no_log: true
+
+    - name: Construire le .dockerconfigjson
+      ansible.builtin.set_fact:
+        dockerconfig_b64: >-
+          {{ {'auths': {registry.REGISTRY_SERVER: {
+                'username': registry.REGISTRY_USER,
+                'password': registry.REGISTRY_PASSWORD,
+                'auth': (registry.REGISTRY_USER ~ ':' ~ registry.REGISTRY_PASSWORD) | b64encode}}}
+             | to_json | b64encode }}
+      no_log: true
+
+    - name: Lire le secret actuel
+      ansible.builtin.command: >-
+        {{ kubectl }} -n {{ ns }} get secret registry-auth -o jsonpath='{.data.\.dockerconfigjson}'
+      loop: "{{ registry_namespaces }}"
+      loop_control: {loop_var: ns}
+      register: current
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Creer ou mettre a jour registry-auth (server-side, sans annotation en clair)
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply --server-side --field-manager=ansible -f -"
+        stdin: |
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: registry-auth
+            namespace: {{ item.ns }}
+          type: kubernetes.io/dockerconfigjson
+          data:
+            .dockerconfigjson: {{ dockerconfig_b64 }}
+      loop: "{{ current.results }}"
+      loop_control: {label: "{{ item.ns }}"}
+      when: (item.stdout | b64decode | from_json if item.stdout else {}) != (dockerconfig_b64 | b64decode | from_json)
+      no_log: true

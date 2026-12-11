@@ -1,0 +1,83 @@
+---
+# Deploiement PostgreSQL (doc 02, chap. 04-05) dans un namespace.
+#   ansible-playbook -i inventory.ini playbooks/postgres.yml               # staging
+#   ansible-playbook -i inventory.ini playbooks/postgres.yml -e pg_ns=phoenix-prod
+# Prerequis : secret phoenix-db (playbooks/secrets.yml).
+# Ne supprime jamais le PVC.
+
+- name: PostgreSQL
+  hosts: master
+  gather_facts: false
+  vars:
+    kubectl: k3s kubectl
+    pg_ns: phoenix-staging
+    sql_init_file: "{{ playbook_dir }}/../sql/001_init.sql"
+    pg_schema_table: tickets
+    pg_manifest: "{{ playbook_dir }}/../../k8s/base/postgres.yaml"
+  tasks:
+    - name: Refuser un namespace inattendu
+      ansible.builtin.assert:
+        that: pg_ns in ['phoenix-staging', 'phoenix-prod']
+
+    - name: Verifier que le secret phoenix-db existe
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_ns }} get secret phoenix-db -o name"
+      changed_when: false
+
+    - name: ConfigMap postgres-init depuis infra/sql/001_init.sql
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} apply -f -"
+        stdin: |
+          apiVersion: v1
+          kind: ConfigMap
+          metadata:
+            name: postgres-init
+            namespace: {{ pg_ns }}
+          data:
+            001_init.sql: {{ lookup('ansible.builtin.file', sql_init_file) | to_json }}
+      register: cm_apply
+      changed_when: "'created' in cm_apply.stdout or 'configured' in cm_apply.stdout"
+
+    - name: Service, PVC et Deployment postgres (k8s/base/postgres.yaml)
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} -n {{ pg_ns }} apply -f -"
+        stdin: "{{ lookup('ansible.builtin.file', pg_manifest) }}"
+      register: pg_apply
+      changed_when: "'created' in pg_apply.stdout or 'configured' in pg_apply.stdout"
+
+    - name: Attendre que postgres soit pret
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_ns }} rollout status deploy/postgres --timeout=180s"
+      changed_when: false
+
+    # L'image postgres n'execute initdb.d qu'au 1er demarrage : on (re)applique le schema
+    # si la table de reference manque (script idempotent : CREATE ... IF NOT EXISTS).
+    - name: Verifier la presence du schema applicatif (table {{ pg_schema_table }})
+      ansible.builtin.command: >-
+        {{ kubectl }} -n {{ pg_ns }} exec deploy/postgres --
+        psql -U phoenix -d phoenix -tAc "select to_regclass('public.{{ pg_schema_table }}') is not null"
+      register: schema_present
+      changed_when: false
+
+    - name: Appliquer infra/sql/001_init.sql si necessaire
+      ansible.builtin.command:
+        cmd: "{{ kubectl }} -n {{ pg_ns }} exec -i deploy/postgres -- psql -U phoenix -d phoenix -v ON_ERROR_STOP=1 -f -"
+        stdin: "{{ lookup('ansible.builtin.file', sql_init_file) }}"
+      when: schema_present.stdout != "t"
+
+    - name: Verifier que le PVC est lie (Bound)
+      ansible.builtin.command: >-
+        {{ kubectl }} -n {{ pg_ns }} get pvc postgres-data -o jsonpath='{.status.phase}'
+      register: pvc_phase
+      changed_when: false
+      failed_when: pvc_phase.stdout != "Bound"
+
+    - name: Etat du PVC et du pod
+      ansible.builtin.command: "{{ kubectl }} -n {{ pg_ns }} {{ item }}"
+      loop:
+        - get pvc postgres-data -o wide
+        - get pods -l app=postgres -o wide
+      register: pg_state
+      changed_when: false
+
+    - name: Afficher l'etat
+      ansible.builtin.debug:
+        msg: "{{ pg_state.results | map(attribute='stdout_lines') | flatten }}"

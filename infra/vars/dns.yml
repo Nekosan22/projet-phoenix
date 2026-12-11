@@ -1,0 +1,44 @@
+# Zone DNS privee phoenix.lab, servie par dnsmasq sur devops01.
+dns_domain: phoenix.lab
+dns_server_ip: 192.168.100.20
+# DNS amont (box) pour tout ce qui n'est pas phoenix.lab
+dns_upstream: [fd00::87]
+
+# 1. Enregistrements A
+dns_a_records:
+  master01: 192.168.100.10   # Control Plane K3s
+  worker01: 192.168.100.11   # Worker Kubernetes
+  worker02: 192.168.100.12   # Worker Kubernetes
+  devops01: 192.168.100.20   # Serveur DevOps
+  ingress: 192.168.100.11    # Point d'entree Traefik (worker01 : pas sur le master, cf. taint)
+  k8s: 192.168.100.10        # API Kubernetes
+
+# 2 a 4. CNAME -> cible (nom court dans la zone)
+dns_cnames:
+  # Services applicatifs
+  app: ingress               # Nexus production (pipeline CI/CD)
+  staging: ingress           # Nexus recette (pipeline CI/CD)
+  api: ingress               # API FastAPI production
+  api-staging: ingress       # API FastAPI recette
+  ops: ingress               # Centre d'operations securise
+  auth: ingress              # Keycloak SSO
+  status: ingress            # Status Page
+  docs: ingress              # Documentation technique
+  # Monitoring, observabilite et SRE
+  grafana: ingress
+  prometheus: ingress
+  alertmanager: ingress
+  loki: ingress
+  tempo: ingress
+  chaos: ingress
+  blackbox: ingress
+  telemetry: ingress
+  # DevSecOps et CI/CD
+  gitlab: devops01           # GitLab si auto-heberge
+  registry: devops01         # Registry si auto-heberge
+  argocd: ingress
+  vault: ingress
+  sonarqube: ingress
+  security: ingress
+  harbor: ingress
+  backup: ingress

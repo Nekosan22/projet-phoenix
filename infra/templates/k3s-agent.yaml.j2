@@ -1,0 +1,6 @@
+# {{ ansible_managed }}
+# Lu par K3s au demarrage : /etc/rancher/k3s/config.yaml
+# URL du serveur et token sont passes a l'installation (K3S_URL / K3S_TOKEN),
+# stockes par l'installateur dans /etc/systemd/system/k3s-agent.service.env (0600).
+node-name: {{ inventory_hostname }}
+node-ip: {{ ansible_host }}

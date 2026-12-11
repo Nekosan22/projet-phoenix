@@ -1,0 +1,3 @@
+# Version K3s figee (canal stable au 2026-12-08). Voir docs/versions.md.
+# Surcharger ponctuellement avec : -e k3s_version=<tag>
+k3s_version: v1.37.3+k3s1

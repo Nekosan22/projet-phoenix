@@ -1,0 +1,25 @@
+- name: Preparer les noeuds
+  hosts: all
+  tasks:
+    - name: Paquets de base
+      ansible.builtin.apt:
+        name: [curl, ca-certificates, python3, openssl, systemd-timesyncd]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+    - name: Definir le nom de la VM
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname }}"
+    # Synchro NTP : K3s (certificats, tokens, etcd/kine) supporte mal la derive d'horloge.
+    - name: Synchronisation NTP active (systemd-timesyncd)
+      ansible.builtin.systemd_service:
+        name: systemd-timesyncd
+        state: started
+        enabled: true
+    - name: Lire l'etat NTP systemd
+      ansible.builtin.command: timedatectl show -p NTP --value
+      register: ntp_state
+      changed_when: false
+    - name: Activer NTP au niveau systemd
+      ansible.builtin.command: timedatectl set-ntp true
+      when: ntp_state.stdout != "yes"

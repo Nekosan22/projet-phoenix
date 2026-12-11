@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata: {name: phoenix}
+spec:
+  ingressClassName: traefik
+  rules:
+    - host: app.phoenix.lab
+      http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend: {service: {name: api, port: {number: 8000}}}
+          - path: /metrics
+            pathType: Exact
+            backend: {service: {name: api, port: {number: 8000}}}
+          # Testes par ci/smoke.sh sur l'URL publique
+          - path: /healthz
+            pathType: Exact
+            backend: {service: {name: api, port: {number: 8000}}}
+          - path: /readyz
+            pathType: Exact
+            backend: {service: {name: api, port: {number: 8000}}}
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: web, port: {number: 80}}}
+    # Acces direct a l'API production : tout le trafic de ce nom va a l'API
+    - host: api.phoenix.lab
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: api, port: {number: 8000}}}

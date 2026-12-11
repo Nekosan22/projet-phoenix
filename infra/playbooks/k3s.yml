@@ -1,0 +1,193 @@
+---
+# Installation initiale de K3s (1 server + N agents) et kubeconfig admin sur devops01.
+# Execution (depuis devops01, compte root, dossier infra/) :
+#   ansible-playbook -i inventory.ini playbooks/k3s.yml
+# La version vient de group_vars/all.yml (k3s_version) ou de -e k3s_version=<tag>.
+# Couvre l'installation initiale uniquement : pas d'upgrade (voir docs/versions.md).
+
+- name: Telecharger l'installateur K3s
+  hosts: master:workers
+  gather_facts: false
+  tasks:
+    - name: Verifier que k3s_version est defini
+      ansible.builtin.assert:
+        that: k3s_version is defined and k3s_version | length > 0
+        fail_msg: "Definir k3s_version dans group_vars/all.yml ou via -e"
+      run_once: true
+
+    - name: Telecharger le script d'installation (a examiner avant la 1re installation)
+      ansible.builtin.get_url:
+        url: https://get.k3s.io
+        dest: /usr/local/src/k3s-install.sh
+        mode: "0700"
+
+    - name: Creer le dossier de configuration K3s
+      ansible.builtin.file:
+        path: /etc/rancher/k3s
+        state: directory
+        mode: "0755"
+
+    - name: Lire la version K3s deja installee (si presente)
+      ansible.builtin.command: k3s --version
+      register: k3s_installed
+      changed_when: false
+      failed_when: false
+
+    - name: Signaler un ecart de version (les upgrades ne sont pas geres ici)
+      ansible.builtin.debug:
+        msg: >-
+          ATTENTION : {{ inventory_hostname }} tourne en
+          {{ k3s_installed.stdout_lines[0] | default('?') }} alors que k3s_version={{ k3s_version }}.
+          Ce playbook ne fait pas d'upgrade : suivre la procedure de docs/versions.md.
+      when:
+        - k3s_installed.rc == 0
+        - k3s_version not in k3s_installed.stdout
+
+- name: Installer le serveur K3s
+  hosts: master
+  gather_facts: false
+  tasks:
+    - name: Deployer /etc/rancher/k3s/config.yaml (server)
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/k3s-server.yaml.j2"
+        dest: /etc/rancher/k3s/config.yaml
+        mode: "0600"
+      register: k3s_server_config
+
+    - name: Installer K3s server (premiere installation uniquement)
+      ansible.builtin.command: sh /usr/local/src/k3s-install.sh server
+      args:
+        creates: /etc/systemd/system/k3s.service
+      environment:
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+      register: k3s_server_install
+
+    - name: Redemarrer K3s si la configuration a change sur une installation existante
+      ansible.builtin.systemd_service:
+        name: k3s
+        state: restarted
+      when:
+        - k3s_server_config is changed
+        - k3s_server_install is not changed
+
+    - name: Service k3s actif et active au demarrage
+      ansible.builtin.systemd_service:
+        name: k3s
+        state: started
+        enabled: true
+
+    - name: Attendre l'API Kubernetes (6443)
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host }}"
+        port: 6443
+        timeout: 120
+
+    - name: Attendre que le noeud server soit Ready
+      ansible.builtin.command: >-
+        k3s kubectl get node {{ inventory_hostname }}
+        -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}'
+      register: k3s_master_ready
+      until: k3s_master_ready.stdout == "True"
+      retries: 30
+      delay: 5
+      changed_when: false
+
+    - name: Recuperer le token agent
+      ansible.builtin.slurp:
+        src: /var/lib/rancher/k3s/server/agent-token
+      register: agent_token
+      no_log: true
+
+- name: Installer les agents K3s
+  hosts: workers
+  gather_facts: false
+  vars:
+    k3s_master: "{{ groups['master'][0] }}"
+  tasks:
+    - name: Deployer /etc/rancher/k3s/config.yaml (agent)
+      ansible.builtin.template:
+        src: "{{ playbook_dir }}/../templates/k3s-agent.yaml.j2"
+        dest: /etc/rancher/k3s/config.yaml
+        mode: "0600"
+      register: k3s_agent_config
+
+    - name: Installer K3s agent (premiere installation uniquement)
+      ansible.builtin.command: sh /usr/local/src/k3s-install.sh agent
+      args:
+        creates: /etc/systemd/system/k3s-agent.service
+      environment:
+        INSTALL_K3S_VERSION: "{{ k3s_version }}"
+        K3S_URL: "https://{{ hostvars[k3s_master].ansible_host }}:6443"
+        K3S_TOKEN: "{{ hostvars[k3s_master].agent_token.content | b64decode | trim }}"
+      register: k3s_agent_install
+      no_log: true
+
+    - name: Redemarrer l'agent si la configuration a change sur une installation existante
+      ansible.builtin.systemd_service:
+        name: k3s-agent
+        state: restarted
+      when:
+        - k3s_agent_config is changed
+        - k3s_agent_install is not changed
+
+    - name: Service k3s-agent actif et active au demarrage
+      ansible.builtin.systemd_service:
+        name: k3s-agent
+        state: started
+        enabled: true
+
+- name: Verifier le cluster
+  hosts: master
+  gather_facts: false
+  tasks:
+    - name: Attendre que tous les noeuds soient Ready
+      ansible.builtin.command: >-
+        k3s kubectl get nodes
+        -o jsonpath='{range .items[*]}{.metadata.name}={.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}'
+      register: k3s_nodes
+      until: >-
+        (k3s_nodes.stdout_lines | select('search', '=True$') | list | length)
+        == (groups['master'] | length + groups['workers'] | length)
+      retries: 36
+      delay: 5
+      changed_when: false
+
+    - name: Etat des noeuds
+      ansible.builtin.debug:
+        var: k3s_nodes.stdout_lines
+
+    - name: Lire le kubeconfig admin
+      ansible.builtin.slurp:
+        src: /etc/rancher/k3s/k3s.yaml
+      register: k3s_admin_kubeconfig
+      no_log: true
+
+- name: Kubeconfig admin sur devops01
+  hosts: devops
+  gather_facts: false
+  vars:
+    k3s_master: "{{ groups['master'][0] }}"
+  tasks:
+    - name: Creer /root/.kube
+      ansible.builtin.file:
+        path: /root/.kube
+        state: directory
+        mode: "0700"
+
+    - name: Installer /root/.kube/config (serveur = IP du master)
+      ansible.builtin.copy:
+        content: >-
+          {{ hostvars[k3s_master].k3s_admin_kubeconfig.content | b64decode
+             | replace('https://127.0.0.1:6443', 'https://' ~ hostvars[k3s_master].ansible_host ~ ':6443') }}
+        dest: /root/.kube/config
+        mode: "0600"
+      no_log: true
+
+    - name: Tester l'acces au cluster depuis devops01
+      ansible.builtin.command: kubectl get nodes -o wide
+      register: devops_kubectl
+      changed_when: false
+
+    - name: Resultat kubectl depuis devops01
+      ansible.builtin.debug:
+        var: devops_kubectl.stdout_lines
